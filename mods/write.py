@@ -7,6 +7,7 @@
 """
 import json
 import re
+from datetime import date as calendar_date, timedelta
 
 from flask import jsonify
 
@@ -63,13 +64,70 @@ def _like_any(db, sql, kws, cols, limit):
     return db.execute(sql % where + " LIMIT %d" % limit, args).fetchall()
 
 
+def _daily_material(db, day):
+    """按练习日轮换整组往期素材，保留原始日期，不把复习素材写回每日更新库。"""
+    rows = [dict(r) for r in db.execute(
+        "SELECT kind,topic,content FROM sucai_items WHERE date=? ORDER BY id", (day,))]
+    if rows:
+        return rows, None
+    try:
+        target = calendar_date.fromisoformat(day)
+    except ValueError:
+        return [], None
+    if target > calendar_date.today():
+        return [], None
+
+    # 只用当日已有摘要的时政，标题本身不足以充当论据。
+    items = [{"kind": "时政事例", "topic": title, "content": summary[:350]}
+             for title, summary in db.execute(
+                 "SELECT title,ai_summary FROM news_items WHERE created_at>=? AND created_at<? "
+                 "AND length(trim(ai_summary))>=30 AND length(trim(title))>0 ORDER BY id LIMIT 5",
+                 (day, (target + timedelta(days=1)).isoformat()))]
+    sources = ["当日时政"] if items else []
+    archive = [r[0] for r in db.execute(
+        "SELECT date FROM sucai_items WHERE date<? GROUP BY date "
+        "HAVING SUM(kind!='衔接表达')>=3 AND SUM(kind='衔接表达')>0 ORDER BY date", (day,))]
+    if archive:
+        prior = archive[target.toordinal() % len(archive)]
+        items.extend(dict(r) for r in db.execute(
+            "SELECT kind,topic,content FROM sucai_items WHERE date=? ORDER BY id", (prior,)))
+        sources.append(prior + " 素材复习")
+    elif len(items) < 3:
+        return [], None
+    return items, " + ".join(sources)
+
+
+def daily_days(db):
+    """列表、网页补齐和命令行补齐共用同一份可写日期。已写文章永久可见。"""
+    today = calendar_date.today()
+    days = {r["date"]: dict(r) for r in db.execute(
+        "SELECT date,COUNT(*) n,SUM(kind='衔接表达') nl FROM sucai_items WHERE date<=? GROUP BY date",
+        (today.isoformat(),))}
+    first = min(days, default=None)
+    for r in db.execute("SELECT date,id eid,title,topic,words FROM daily_essays WHERE mode='daily' AND date<=?",
+                        (today.isoformat(),)):
+        days.setdefault(r["date"], {"date": r["date"], "n": 0, "nl": 0}).update(dict(r))
+    for i in range(14):
+        day = (today - timedelta(days=i)).isoformat()
+        if day in days or (first and day < first):
+            continue
+        items, source = _daily_material(db, day)
+        days[day] = {"date": day, "n": len(items), "nl": sum(x["kind"] == "衔接表达" for x in items),
+                     "fallback": source, "nosucai": int(not items)}
+    return [{"eid": None, "title": None, "topic": None, "words": None, **days[k]}
+            for k in sorted(days, reverse=True)]
+
+
+def daily_pending(db):
+    return [d["date"] for d in reversed(daily_days(db)) if not d.get("eid") and d["n"]]
+
+
 def _write_pool(db, date):
     """凑齐一天的素材池。date=None 表示综合应用（不限日期，跨全库挑）。"""
     p = {"date": date, "sucai": [], "lianjie": [], "gaikuo": [], "xiyu": [],
          "theory": [], "tifa": [], "idiom": [], "news": []}
     if date:
-        rows = db.execute("SELECT kind,topic,content FROM sucai_items WHERE date=? ORDER BY id",
-                          (date,)).fetchall()
+        rows, p["fallback"] = _daily_material(db, date)
         for r in rows:
             (p["lianjie"] if r["kind"] == "衔接表达" else p["sucai"]).append(dict(r))
         p["gaikuo"] = [dict(r) for r in db.execute(
@@ -297,9 +355,11 @@ def _write_gen(db, mode, date):
         return None, (jsonify({"error": "这一天没有素材，写不了"}), 400)
 
     if mode == "daily":
-        head = ("下面是 %s 这一天更新的备考素材。请**只用这些素材**，写一篇申论大作文。\n"
+        source = (date + " 的练习素材（" + p["fallback"] + "，往期事例不能当成当天新闻）"
+                  if p.get("fallback") else date + " 这一天更新的备考素材")
+        head = ("下面是 %s。请**只用这些素材**，写一篇申论大作文。\n"
                 "立意从素材里长出来——先看这批素材共同指向什么问题，再定题目，"
-                "不要硬凑一个宏大题目再往里塞素材。\n" % date)
+                "不要硬凑一个宏大题目再往里塞素材。\n" % source)
     else:
         dirs, recent = _compose_dirs(db, p)   # 会把优先方向的素材补进 p["sucai"]，须在 _pool_text 前调
         rec_hint = "、".join(dict.fromkeys(t for t in recent[:5] if t)) or "创新、高质量发展"
@@ -313,6 +373,7 @@ def _write_gen(db, mode, date):
 
     pool, idx = _pool_text(p)
 
+    transition = "必须使用上面给的衔接表达" if p["lianjie"] else "请自然衔接"
     prompt = (head + "\n" + pool + "\n\n"
               "【要求】\n"
               "1. 标题：8~16 字，观点鲜明，不要「浅谈」「论」这种套话开头。\n"
@@ -324,7 +385,7 @@ def _write_gen(db, mode, date):
               "但每一条分论点在正文里都要有**对应的一段**在讲它，不能漏。\n"
               "3. 每个分论点段**必须实打实用上面素材里的事例或理论**，写清是谁、做了什么、说明什么；"
               "不要写「某地某人」这种空壳。\n"
-              "4. 段落之间**必须使用上面给的衔接表达**，不要自己造「首先其次最后」这种口水过渡。\n"
+              f"4. 段落之间**{transition}**，不要自己造「首先其次最后」这种口水过渡。\n"
               "5. **各类素材都要用上**（这是「综合运用」的硬指标，不许只挑事例和衔接表达省事）：\n"
               "   · 事例（人物/具体）≥3 条，且分散在三个分论点里，不要堆在一段\n"
               "   · 政治理论 或 常考提法 ≥2 条，用来支撑分论点的道理，不是贴标签\n"
@@ -423,6 +484,8 @@ def _write_gen(db, mode, date):
          "content": content, "words": words,
          "used": json.dumps(used, ensure_ascii=False), "note": (d.get("note") or "").strip(),
          "align": json.dumps(arep.get("items") or [], ensure_ascii=False)}
+    if p.get("fallback"):
+        e["note"] = "选材来源：" + p["fallback"] + "。" + e["note"]
     db.execute("INSERT OR REPLACE INTO daily_essays"
                "(id,mode,date,topic,title,outline,content,words,used,note,align) VALUES("
                "(SELECT id FROM daily_essays WHERE mode=? AND date=?),?,?,?,?,?,?,?,?,?,?)",

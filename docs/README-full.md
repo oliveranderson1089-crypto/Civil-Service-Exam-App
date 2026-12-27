@@ -1333,8 +1333,24 @@ DeepSeek 下线 `deepseek-chat` 那次暴露的不是「改个名字」的问题
 .venv/bin/python3 gen_write.py --list
 ```
 > `--align-all` 是**一次性补齐**：新文章生成时已经自带对齐，平时不会再攒出偏差，为它单挂一条后台任务链路不值当。命令行给的日期会当场校验 —— 写歪一位（`2026-7-3`）不报错，只会在 date 列里悄悄留一条脏数据，页面上你只看到「这天没写」，再点一次又生成一条正常的。
-> 生成逻辑只有一份（`app.py` 的 `_write_gen()`），`gen_write.py` 只是命令行入口——免得 App 里改了、定时器还在跑老的。
-> **每日更新**：`gongkao-write.timer` 每天 08:40 跑（排在素材 08:00 更新之后）。
+网页和命令行共用 `mods/write.py` 的 `_write_gen()`。每天 08:00，OpenClaw 任务
+`kaogong-multi` 调用本机 `~/.local/bin/kaogong-push`，把提示词和近 30 天素材通过标准输入传给
+`gen_sucai.py`。它用公考助手的 `aiclient` 生成并校验四类素材，成功后写入
+`~/.openclaw/kaogong-cache/YYYY-MM-DD.txt`。暂停微信推送不影响生成。
+
+08:40 的 `gongkao-write.timer` 和每日成文页都会导入缓存。若仍缺素材，页面会提示断更，
+近 14 天可用当日时政和往期素材练习。后台「产出健康」会区分缓存缺失和缓存未入库。
+缺缓存时可运行 `~/.local/bin/kaogong-push YYYY-MM-DD --no-push` 补指定日期，首次生成会调用模型。
+已有完整缓存会复用。补素材后打开每日成文页即可导入，无需重跑整组成文任务。
+
+本机推送脚本独立维护。接入时，保留原有的提示词、去重清单和微信暂停开关，
+把生成与写缓存的步骤替换为下面两行。通过标准输入传递长提示词，生成失败就停止发送。
+`APP` 指向项目根目录，`DAY` 使用 `YYYY-MM-DD` 格式。
+
+```bash
+export KAOGONG_CACHE="$HOME/.openclaw/kaogong-cache"
+MSG=$(printf '%s' "$PROMPT" | "$APP/.venv/bin/python3" "$APP/gen_sucai.py" "$DAY") || exit 1
+```
 
 ### 全国考情（各地招考公告汇总，`crawl_exam.py` + `mods/exam.py`）
 

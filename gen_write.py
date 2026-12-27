@@ -27,7 +27,7 @@ from core import DB
 from mods.align import survey
 from mods.gongwen import _align_one, _gen_yingyong, _gen_yy_compose, _pick_daily_yy
 from mods.sucai import _sucai_import
-from mods.write import _e_row, _write_gen
+from mods.write import _e_row, _write_gen, daily_pending
 
 
 def _con():
@@ -172,10 +172,7 @@ def main():
     if a.backfill:
         with app.app_context():
             _sucai_import(con)
-        todo = [r[0] for r in con.execute(
-            "SELECT DISTINCT s.date FROM sucai_items s WHERE NOT EXISTS("
-            "SELECT 1 FROM daily_essays e WHERE e.mode='daily' AND e.date=s.date) "
-            "ORDER BY s.date")]
+        todo = daily_pending(con)
         if not todo:
             print("已经全部写完了")
             return

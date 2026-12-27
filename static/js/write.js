@@ -40,26 +40,26 @@ $('#wr-tabs').addEventListener('click', e => {
 // 「一键补齐往期」的按钮状态。**没什么可补时不能让它凭空消失** ——
 // 议论文和应用文现在都每天自动生成，undone 常年是 0，一藏这个入口就等于没了，
 // 人打开只会以为功能坏了。留在原地、置灰、把话说明白，才分得清「没得补」和「坏了」。
-// gaps = 素材根本没更新的天数。以前只有 undone 一个数：素材断供时它是 0，
-// 按钮就说「往期都写齐了」，可列表其实停在断供前那天 —— 坏了却像一切正常。
-// 没素材补齐也无能为力（那是 08:00 素材那条链的事），所以不改按钮能不能点，
-// 只把话说准：写齐的是「有素材的那些天」，另有几天是根本没素材。
 function wrBfState(undone, gaps) {
   const b = $('#wr-backfill');
   b.classList.remove('hidden');
   b.classList.toggle('primary', !!undone);   // 有活干才用高亮主按钮
   b.disabled = !undone;
   b.textContent = undone ? `⚡ 一键补齐往期（还差 ${undone} 天）`
-    : (gaps ? `⚠️ 有素材的都写齐了（${gaps} 天没素材）` : '✅ 往期都写齐了');
+    : (gaps ? `${gaps} 天素材不足，暂无可补文章` : '✅ 往期都写齐了');
 }
 
 async function loadWrDays() {
   if (wrApp) return loadYyDays();          // 应用文：走「每日一道应用文题」
   const box = $('#wr-days');
-  if ($('#wr-daily-intro')) $('#wr-daily-intro').innerHTML = '按<b>素材更新的日期</b>成文：当天的人物事例 / 理论论据 / 衔接表达全用上，政治理论和常考提法按当天话题现捞。素材背了不会用等于没背。';
+  if ($('#wr-daily-intro')) $('#wr-daily-intro').innerHTML = '优先用<b>当天的写作素材</b>。近 14 天若缺少更新，就用当日时政或往期素材练习。';
   box.innerHTML = '<p class="empty">加载中…</p>';
   try {
     const d = await api('/api/write/days');
+    const intro = $('#wr-daily-intro');
+    if (intro && d.missing_material) {
+      intro.textContent = `⚠ ${d.missing_material} 的写作素材尚未更新。可先用标有时政或素材复习的日期练习。`;
+    }
     // 「还差几天」只数有素材、没写的；没素材那几天点了也白点（写不出来），别混进去
     wrBfState(d.days.filter(x => !x.eid && !x.nosucai).length,
               d.days.filter(x => x.nosucai).length);
@@ -67,7 +67,7 @@ async function loadWrDays() {
     box.innerHTML = d.days.map(x => x.nosucai ? `
       <div class="wr-day nosucai">
         <div class="wr-day-d">${artEm('🗓')} ${fmtDay(x.date)}</div>
-        <div class="wr-day-m"><span class="wr-n">${artEm('⚠️')} 这天没素材，写不了（素材每天 08:00 自动更新）</span></div>
+        <div class="wr-day-m"><span class="wr-n">${artEm('⚠️')} 当天素材和备用论据不足，暂时无法成文</span></div>
       </div>` : x.eid ? `
       <div class="wr-day done" data-weid="${x.eid}">
         <div class="wr-day-d">${artEm('🗓')} ${fmtDay(x.date)}</div>
@@ -78,7 +78,7 @@ async function loadWrDays() {
       </div>` : `
       <div class="wr-day">
         <div class="wr-day-d">${artEm('🗓')} ${fmtDay(x.date)}</div>
-        <div class="wr-day-m"><span class="wr-n">素材 ${x.n} 条（衔接 ${x.nl}）</span></div>
+        <div class="wr-day-m"><span class="wr-n">${x.fallback ? esc(x.fallback) + " · " : ""}素材 ${x.n} 条（衔接 ${x.nl}）</span></div>
         <button class="btn tiny primary" data-wgen="${x.date}">${artEm('✍️')} 写</button>
       </div>`).join('');
   } catch (e) { box.innerHTML = uiError(e); }
@@ -140,7 +140,7 @@ $('#wr-days').addEventListener('click', async e => {
 $('#wr-backfill').onclick = async () => {
   const msg = wrApp
     ? '把最近 14 天没写的每日应用文补齐？每篇要调一次 AI，会在后台慢慢跑，可以先去干别的。'
-    : '把往期素材一天一篇全部补齐？每篇要调一次 AI，会在后台慢慢跑，可以先去干别的。';
+    : '补齐所有可写日期（含用时政或往期素材练习的日期）？每篇要调一次 AI，会在后台慢慢跑，可以先去干别的。';
   if (!await appConfirm(msg)) return;
   try {
     const d = await api(wrApp ? '/api/write/yingyong/backfill' : '/api/write/backfill', { method: 'POST' });

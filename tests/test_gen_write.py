@@ -258,3 +258,46 @@ def test_错误信息不能打印成Response元组():
     with gen_write.app.app_context():
         err = (jsonify({"error": "这一天没有素材，写不了"}), 400)
         assert gen_write._err_text(err) == "这一天没有素材，写不了"
+
+
+def test_daily_fallback_history_and_backfill(monkeypatch, flask_app):
+    from datetime import date, timedelta
+    import mods.write as W
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    src = sqlite3.connect(DB)
+    for name in ("daily_essays", "sucai_items", "news_items", "gaikuo_items", "xiyu_items",
+                 "theory_items", "changkao_items"):
+        db.execute(src.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()[0])
+    src.close()
+    today = date.today().isoformat()
+    old = (date.today() - timedelta(days=30)).isoformat()
+    past = (date.today() - timedelta(days=20)).isoformat()
+    db.execute("INSERT INTO daily_essays(mode,date,title) VALUES('daily',?,'往期文章')", (past,))
+    for i in range(3):
+        db.execute("INSERT INTO news_items(title,ai_summary,created_at) VALUES(?,?,?)",
+                   ("基层治理%d" % i, "当日时政摘要" * 8, today))
+    assert W.daily_pending(db) == [today]
+    for i in range(4):
+        db.execute("INSERT INTO sucai_items(date,kind,topic,content) VALUES(?,?,?,?)",
+                   (old, "衔接表达" if i == 3 else "具体事例", "创新", "历史素材%d" % i))
+    days = {r["date"]: r for r in W.daily_days(db)}
+    assert days[past]["title"] == "往期文章"
+    assert days[today]["n"] == 7 and old in days[today]["fallback"]
+    assert days[old]["n"] == 4 and not days[old].get("fallback")
+    assert len(W.daily_pending(db)) == 15
+    prompts = []
+
+    def fake(messages, **kwargs):
+        prompts.append(messages[-1]["content"])
+        return json.dumps(dict(title="测试", outline=_OL, content=_TXT, used=[])), None
+
+    monkeypatch.setattr(W, "_ai_call_or_error", fake)
+    with flask_app.app_context():
+        essay, err = W._write_gen(db, "daily", today)
+    assert not err and old in essay["note"]
+    assert "当日时政摘要" in prompts[0] and "历史素材" in prompts[0]
+    assert today not in W.daily_pending(db)
+    assert db.execute("SELECT count(*) FROM sucai_items").fetchone()[0] == 4
+    db.close()

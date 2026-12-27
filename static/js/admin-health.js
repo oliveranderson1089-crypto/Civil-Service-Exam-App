@@ -14,7 +14,8 @@ function hlCard(d) {
   const lag = d.lag === null || d.lag === undefined ? ''
     : (d.lag === 0 ? '今天' : d.lag + ' 天前');
   // 有问题才给按钮：正常的域不需要人动手，一屏扫过去只留该处理的
-  const acts = d.state === 'ok' ? '' : `
+  // 成文服务只导入缓存，重跑它会重写范文，无法补生成写作素材。
+  const acts = d.state === 'ok' || d.key === 'sucai' ? '' : `
       <div class="hl-acts">
         <button class="ubtn" data-run="${esc(d.svc)}">立即补跑</button>
         <button class="ubtn" data-jl="${esc(d.svc)}">看日志</button>

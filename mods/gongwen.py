@@ -15,8 +15,8 @@ from flask import Blueprint, current_app, jsonify, request
 from core import DB, bg_new, bg_set, get_db, log, uid
 from mods.ai import _ai_call_or_error
 from mods.align import align, quick_report
-from mods.sucai import _sucai_import
-from mods.write import WRITE_MAX, _e_row, _used_hit, _write_gen
+from mods.sucai import _sucai_import, overdue_material
+from mods.write import WRITE_MAX, _e_row, _used_hit, _write_gen, daily_days, daily_pending
 
 bp = Blueprint("gongwen", __name__)
 
@@ -1245,36 +1245,9 @@ def write_yy_backfill():
 
 @bp.get("/api/write/days")
 def write_days():
-    """每日成文：列出有素材的日期 + 每天写了没有；素材断供的日子也要列出来。
-
-    这个列表原来只 SELECT 有素材的日期——素材一断，那几天干脆不出现在列表里，
-    界面看上去「最新的一天就是 7-24」，补齐按钮还理直气壮地写着「往期都写齐了」
-    （它数的是「有素材但没写」的天数，断供当然是 0）。2026-07-25 素材真断了 4 天，
-    从界面上完全看不出坏了。所以这里补上最近 14 天的空档：n=0 的日子照样返回，
-    前端把它显示成「素材没更新」，坏了要能一眼看见。
-    """
     db = get_db()
     _sucai_import(db)
-    rows = db.execute(
-        "SELECT s.date, COUNT(*) n, "
-        "SUM(CASE WHEN s.kind='衔接表达' THEN 1 ELSE 0 END) nl, "
-        "e.id eid, e.title, e.topic, e.words "
-        "FROM sucai_items s LEFT JOIN daily_essays e ON e.mode='daily' AND e.date=s.date "
-        "GROUP BY s.date ORDER BY s.date DESC").fetchall()
-    days = [dict(r) for r in rows]
-
-    # 空档只从「素材开始有的那天」算起，别把用不上这个功能之前的日子也标成坏了
-    have = {d["date"] for d in days}
-    first = min(have) if have else None
-    today = datetime.now().date()
-    for i in range(14):
-        d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
-        if d in have or (first and d < first):
-            continue
-        days.append({"date": d, "n": 0, "nl": 0, "eid": None,
-                     "title": None, "topic": None, "words": None, "nosucai": 1})
-    days.sort(key=lambda x: x["date"], reverse=True)
-    return jsonify({"days": days})
+    return jsonify({"days": daily_days(db), "missing_material": overdue_material(db)})
 
 
 @bp.post("/api/write/daily")
@@ -1299,10 +1272,7 @@ def write_backfill():
     """把过去攒下的素材一天一篇全部补齐（22 天 × 一次 AI，得在后台慢慢跑）。"""
     db = get_db()
     _sucai_import(db)
-    todo = [r[0] for r in db.execute(
-        "SELECT DISTINCT s.date FROM sucai_items s "
-        "WHERE NOT EXISTS(SELECT 1 FROM daily_essays e WHERE e.mode='daily' AND e.date=s.date) "
-        "ORDER BY s.date")]
+    todo = daily_pending(db)
     if not todo:
         return jsonify({"error": "已经全部写完了"}), 400
     tid = bg_new(db, "write", "补齐每日成文 %d 天" % len(todo), len(todo))

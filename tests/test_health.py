@@ -258,3 +258,19 @@ def test_systemctl不可用时仍返回内容结论(auth_client, monkeypatch):
     r = auth_client.get("/api/admin/health")
     assert r.status_code == 200
     assert len(r.get_json()["domains"]) == len(health.DOMAINS)
+
+
+def test_素材断更区分缺缓存和未导入(auth_client, monkeypatch, tmp_path):
+    from mods import sucai
+    monkeypatch.setattr(sucai, "KAOGONG_CACHE", str(tmp_path))
+    monkeypatch.setattr(sucai, "overdue_material", lambda db: "2026-12-10")
+    monkeypatch.setattr(health.ops, "status", lambda: [])
+
+    def probe():
+        data = auth_client.get("/api/admin/health").get_json()
+        return next(r for r in data["domains"] if r["key"] == "sucai")
+
+    row = probe()
+    assert row["state"] in ("warn", "down") and "kaogong-multi" in row["hint"]
+    (tmp_path / "2026-12-10.txt").write_text("待导入", encoding="utf-8")
+    assert "有缓存但未入库" in probe()["hint"]

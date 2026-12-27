@@ -16,12 +16,13 @@
 
 加一个内容域 = 在 DOMAINS 加一行，不写逻辑。
 """
+import os
 from datetime import date, datetime
 
 from flask import Blueprint, jsonify
 
 from core import get_db, log, uid
-from mods import ops
+from mods import ops, sucai
 
 bp = Blueprint("health", __name__)
 
@@ -29,7 +30,7 @@ bp = Blueprint("health", __name__)
 # SLA 按定时器频率给，并留一天容错：每天早上跑的任务，昨天的货算正常（今天的可能还没到点）。
 DOMAINS = [
     ("sucai",  "每日素材",   "sucai_items",    "date",       1, "gongkao-write.timer",
-     "每天 08:40，上游是 OpenClaw 的 kaogong 缓存"),
+     "08:00 OpenClaw kaogong-multi 生成，08:40 成文任务导入"),
     ("essay",  "每日成文",   "daily_essays",   "date",       1, "gongkao-write.timer",
      "每天 08:40，议论文＋应用文，用当天素材写"),
     ("news",   "时政新闻",   "news_items",     "created_at", 1, "gongkao-news.timer",
@@ -245,6 +246,17 @@ def snapshot(user=None):
     for key, name, table, col, sla, unit, note in DOMAINS:
         row = _probe(db, key, name, table, col, sla, unit, note, today)
         t, s = units.get(unit), units.get(row["svc"])
+        if key == "sucai" and not row["hint"]:
+            missing = sucai.overdue_material(db)
+            if missing:
+                path = os.path.join(sucai.KAOGONG_CACHE, missing + ".txt")
+                if row["state"] == "ok":
+                    row["state"] = "warn"
+                if os.path.isfile(path):
+                    row["hint"] = f"{missing} 有缓存但未入库，请打开每日成文导入并检查素材格式。"
+                else:
+                    row["hint"] = f"{missing} 缺少缓存，请检查 OpenClaw 的 kaogong-multi 运行记录。"
+                row["reason"] = row["reason"] or "missing_material"
         if key in STOCK and not row["hint"]:
             # hint 非空说明表/列失效，_probe 已经把话说清楚了，别拿水位盖掉
             try:

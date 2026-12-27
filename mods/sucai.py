@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import threading
+from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
@@ -19,6 +20,18 @@ bp = Blueprint("sucai", __name__)
 KAOGONG_CACHE = os.environ.get("KAOGONG_CACHE", os.path.expanduser("~/.openclaw/kaogong-cache"))
 _SUCAI_KIND_MAP = {"人物事例": "人物事例", "事实论据": "人物事例", "具体事例": "具体事例",
                    "理论论据": "理论论据", "衔接表达": "衔接表达"}
+
+
+def overdue_material(db, now=None):
+    """08:00 生成，留到 08:40 入库。只检查原素材，不把备用成文算作更新。"""
+    now = now or datetime.now()
+    due = now.date()
+    if (now.hour, now.minute) < (8, 40):
+        due -= timedelta(days=1)
+    day = due.isoformat()
+    if db.execute("SELECT 1 FROM sucai_items WHERE date=? LIMIT 1", (day,)).fetchone():
+        return None
+    return day
 
 
 def _sucai_parse(text):
